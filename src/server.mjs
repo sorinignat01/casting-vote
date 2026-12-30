@@ -20,6 +20,9 @@ const find = name => ENV.PATH.split(path.delimiter).map(dir => path.join(dir, na
 });
 
 // The AIs may think, read and search the web. None of them is allowed to change files.
+// Grok ends its whole turn when a tool needs a permission it does not have, so the tools it
+// must not use are removed and reading web pages is allowed. List checked with Grok 1.0.122.
+const GROK_REMOVED = "run_terminal_command,read_file,search_replace,write,list_dir,grep,kill_command_or_subagent,get_command_or_subagent_output,todo_write,scheduler_create,scheduler_delete,scheduler_list,monitor,search_tool,use_tool,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,image_gen,image_edit,image_to_video,reference_to_video";
 const TOOLS = {
   claude: {
     command: "claude", stdin: true,
@@ -33,7 +36,8 @@ const TOOLS = {
   },
   grok: {
     command: "grok",
-    args: file => ["--prompt-file", file, "--output-format", "plain", "--sandbox", "read-only", "--permission-mode", "dontAsk", "--no-memory", "--no-plan", "--no-subagents"],
+    args: file => ["--prompt-file", file, "--output-format", "plain", "--sandbox", "read-only", "--permission-mode", "dontAsk", "--no-memory", "--no-plan", "--no-subagents",
+      "--allow", "WebFetch", "--disallowed-tools", GROK_REMOVED],
     read: out => out,
   },
 };

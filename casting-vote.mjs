@@ -20,6 +20,9 @@ const find = name => ENV.PATH.split(path.delimiter).map(dir => path.join(dir, na
 });
 
 // The AIs may think, read and search the web. None of them is allowed to change files.
+// Grok ends its whole turn when a tool needs a permission it does not have, so the tools it
+// must not use are removed and reading web pages is allowed. List checked with Grok 1.0.122.
+const GROK_REMOVED = "run_terminal_command,read_file,search_replace,write,list_dir,grep,kill_command_or_subagent,get_command_or_subagent_output,todo_write,scheduler_create,scheduler_delete,scheduler_list,monitor,search_tool,use_tool,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,image_gen,image_edit,image_to_video,reference_to_video";
 const TOOLS = {
   claude: {
     command: "claude", stdin: true,
@@ -33,7 +36,8 @@ const TOOLS = {
   },
   grok: {
     command: "grok",
-    args: file => ["--prompt-file", file, "--output-format", "plain", "--sandbox", "read-only", "--permission-mode", "dontAsk", "--no-memory", "--no-plan", "--no-subagents"],
+    args: file => ["--prompt-file", file, "--output-format", "plain", "--sandbox", "read-only", "--permission-mode", "dontAsk", "--no-memory", "--no-plan", "--no-subagents",
+      "--allow", "WebFetch", "--disallowed-tools", GROK_REMOVED],
     read: out => out,
   },
 };
@@ -469,10 +473,11 @@ Review it strictly: mistakes, gaps, unsupported claims. Reply only with JSON {\"
   if (verdict?.corrections) {\n\
     result.notes = verdict.corrections; // goes to the coordinator unless it gets applied here\n\
     if (verdict.score < 8) {\n\
-      const fixer = auto.includes(id) ? id : reviewer;\n\
-      setRow(part, fixer, \"correcting\");\n\
-      try {\n\
-        const fixed = await deliver(fixer, intro(fixer), `${context}\\n\
+      // The author corrects first; if that fails, the reviewer does it.\n\
+      for (const fixer of auto.includes(id) ? [id, reviewer] : [reviewer]) {\n\
+        setRow(part, fixer, \"correcting\");\n\
+        try {\n\
+          const fixed = await deliver(fixer, intro(fixer), `${context}\\n\
 \\n\
 FIRST VERSION BY ${AI[id].name}:\\n\
 ${text}\\n\
@@ -481,12 +486,17 @@ CORRECTIONS FROM ${AI[reviewer].name}:\\n\
 ${verdict.corrections}\\n\
 \\n\
 Apply the ones that are right, ignore the ones that are wrong, and deliver only the complete updated version.`);\n\
-        if (fixed.length < text.length / 2) log(fixer, `delivered a much shorter correction for \"${part.title}\": keeping the first version.`, true);\n\
-        else { result.text = fixed; result.notes = \"\"; log(fixer, `corrected \"${part.title}\".`) }\n\
-      } catch (e) {\n\
-        if (isStop(e)) throw e;\n\
-        log(fixer, \"could not correct it, keeping the first version: \" + e.message, true);\n\
+          if (fixed.length < text.length / 2) throw new Error(\"the correction is much shorter than the original\");\n\
+          result.text = fixed;\n\
+          result.notes = \"\";\n\
+          log(fixer, `corrected \"${part.title}\".`);\n\
+          break;\n\
+        } catch (e) {\n\
+          if (isStop(e)) throw e;\n\
+          log(fixer, `could not correct \"${part.title}\": ${e.message}.`, true);\n\
+        }\n\
       }\n\
+      if (result.notes) log(id, `keeps the first version of \"${part.title}\".`, true);\n\
     }\n\
   }\n\
   setRow(part, id, \"done\" + (verdict ? `, ${verdict.score}/10 from ${AI[reviewer].name}` : \", not reviewed\"));\n\

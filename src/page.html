@@ -339,16 +339,22 @@ async function review(part, id, text, context) {
   if (verdict?.corrections) {
     result.notes = verdict.corrections; // goes to the coordinator unless it gets applied here
     if (verdict.score < 8) {
-      const fixer = auto.includes(id) ? id : reviewer;
-      setRow(part, fixer, "correcting");
-      try {
-        const fixed = await deliver(fixer, intro(fixer), `${context}\n\nFIRST VERSION BY ${AI[id].name}:\n${text}\n\nCORRECTIONS FROM ${AI[reviewer].name}:\n${verdict.corrections}\n\nApply the ones that are right, ignore the ones that are wrong, and deliver only the complete updated version.`);
-        if (fixed.length < text.length / 2) log(fixer, `delivered a much shorter correction for "${part.title}": keeping the first version.`, true);
-        else { result.text = fixed; result.notes = ""; log(fixer, `corrected "${part.title}".`) }
-      } catch (e) {
-        if (isStop(e)) throw e;
-        log(fixer, "could not correct it, keeping the first version: " + e.message, true);
+      // The author corrects first; if that fails, the reviewer does it.
+      for (const fixer of auto.includes(id) ? [id, reviewer] : [reviewer]) {
+        setRow(part, fixer, "correcting");
+        try {
+          const fixed = await deliver(fixer, intro(fixer), `${context}\n\nFIRST VERSION BY ${AI[id].name}:\n${text}\n\nCORRECTIONS FROM ${AI[reviewer].name}:\n${verdict.corrections}\n\nApply the ones that are right, ignore the ones that are wrong, and deliver only the complete updated version.`);
+          if (fixed.length < text.length / 2) throw new Error("the correction is much shorter than the original");
+          result.text = fixed;
+          result.notes = "";
+          log(fixer, `corrected "${part.title}".`);
+          break;
+        } catch (e) {
+          if (isStop(e)) throw e;
+          log(fixer, `could not correct "${part.title}": ${e.message}.`, true);
+        }
       }
+      if (result.notes) log(id, `keeps the first version of "${part.title}".`, true);
     }
   }
   setRow(part, id, "done" + (verdict ? `, ${verdict.score}/10 from ${AI[reviewer].name}` : ", not reviewed"));
