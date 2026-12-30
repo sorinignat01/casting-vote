@@ -12,7 +12,7 @@ It is one file, with nothing to install besides Node.js and the AI tools themsel
 2. **Vote.** Every automatic AI scores the whole team from 0 to 10 on each part. Its vote for itself does not count.
 3. **Assignment.** Votes are combined with the *track record*, the average rating each AI earned on past jobs of the same category. The highest score wins. On a tie, the AI with fewer parts wins.
 4. **Work.** Independent parts run at the same time. The others wait and receive the results they depend on. Each automatic AI may ask a teammate one question. If an AI fails, the part goes to the next in the ranking.
-5. **Review.** The best-ranked automatic AI among the others scores the work. Below 8, if there are corrections, the work goes back to its author. For an AI in copy-and-paste mode, the reviewer applies the corrections.
+5. **Review.** The best-ranked automatic AI among the others scores the work. Below 8, if there are corrections, the work goes back to its author. If the author cannot correct it, or is in copy-and-paste mode, the reviewer applies the corrections.
 6. **Result.** Claude combines the parts and weighs any reviewer notes that were not applied. The result appears on the page and is saved in a `Casting Vote` folder in your home folder.
 
 ```mermaid
@@ -34,7 +34,7 @@ The track record is updated by every review and by your "Good" and "Poor" button
 
 ### Incomplete replies
 
-Sometimes an AI replies "I will check the sources now" instead of delivering. To catch this, finished work must sit between two markers, `<<<BEGIN>>>` and `<<<END>>>`. If they are missing, the program asks once more. If a correction fails, or is less than half as long as the original, the first version is kept.
+Sometimes an AI replies "I will check the sources now" instead of delivering. To catch this, finished work must sit between two markers, `<<<BEGIN>>>` and `<<<END>>>`. If they are missing, the program asks once more. A correction less than half as long as the original counts as failed. If both the author and the reviewer fail, the first version is kept.
 
 ## How it connects to each AI
 
@@ -83,7 +83,8 @@ Before starting the tools, the program removes `ANTHROPIC_API_KEY`, `OPENAI_API_
 ## Security and privacy
 
 - The page can only be reached from your own computer (`127.0.0.1`), and requests need a random code created at every start.
-- The tools run in an empty temporary folder. Claude only gets web search and web reading. Codex and Grok start in read-only mode: they cannot change your files, but they **may be able to read them**.
+- The tools run in an empty temporary folder. Claude only gets web search and web reading. Grok only gets web search, X search and web reading. Codex starts in read-only mode: it cannot change your files, but it **may be able to read them**.
+- Grok also starts any MCP servers you have configured for it, but the commands it needs to call them are removed.
 - Your job and the intermediate results are sent to the providers of every AI on the team. Do not include anything you would not share with all of them.
 - Results stay on your computer. The track record and settings stay in your browser.
 
