@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Casting Vote</title>
+<style>
+:root{--bg:#f6f7f5;--card:#fff;--ink:#1c211e;--mute:#5d665f;--line:#d9ded9;--acc:#1f5f4a;--bad:#a3341f;
+--claude:#b4552d;--gpt:#1f7a5c;--muse:#2c62c9;--grok:#59506e}
+@media(prefers-color-scheme:dark){:root{--bg:#141816;--card:#1d2320;--ink:#e9eeea;--mute:#a0aba4;--line:#343d38;--acc:#7cc9ab;--bad:#f0917d;
+--claude:#e8936c;--gpt:#6fcbA8;--muse:#8db0ff;--grok:#b9aed6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:920px;margin:0 auto;padding:32px 20px 80px}
+h1{font-size:28px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 10px}
+p{margin:0 0 12px}.mute{color:var(--mute)}.small{font-size:14px}
+label{display:block;font-weight:600;margin:14px 0 5px}
+input,textarea,select{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+textarea{min-height:130px;resize:vertical}
+input[type=checkbox]{width:auto;margin-right:8px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button{font:inherit;font-weight:600;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:9px 16px;cursor:pointer}
+button.go{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 16px}
+details{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:12px 16px;margin:12px 0}
+summary{cursor:pointer;font-weight:600}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+td.n,th.n{text-align:center;font-variant-numeric:tabular-nums}
+td.win{font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.ai{font-weight:700}
+.claude{color:var(--claude)}.gpt{color:var(--gpt)}.muse{color:var(--muse)}.grok{color:var(--grok)}
+#log{list-style:none;margin:0;padding:0;font-size:15px}
+#log li{padding:7px 0;border-bottom:1px solid var(--line)}
+.err{color:var(--bad)}
+.out{overflow-wrap:anywhere}.out pre{overflow-x:auto;background:var(--bg);padding:12px;border-radius:8px;font-size:14px}
+.out h3,.out h4{margin:16px 0 6px}
+.handoff{background:var(--card);border:2px solid var(--acc);border-radius:10px;padding:14px 16px;margin:12px 0}
+#final{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<h1>Casting Vote</h1>
+<p class="mute">Describe a job. Claude, ChatGPT, Grok and Muse vote on who is best for each part, do the work and check each other.</p>
+
+<details id="settings"><summary>Settings</summary>
+<p class="small mute">"Automatic" uses the command-line tool with your subscription. "Copy and paste" makes you the go-between with the app.</p>
+<div class="grid" id="modes"></div>
+<label for="limit">Maximum requests per job</label>
+<input id="limit" type="number" min="5" step="5">
+<p class="small mute">Protects your plan limits. A job usually takes between 8 and 35 requests.</p>
+<div class="row"><button id="reset">Reset track record</button></div>
+</details>
+
+<label for="job">The job</label>
+<textarea id="job" placeholder="For example: plan the opening of a neighborhood bakery, with competitor research, prices, website copy and five ideas for social posts."></textarea>
+<div class="row"><button class="go" id="start">Start the team</button><button id="stop" hidden>Stop</button><span id="status" class="mute" role="status"></span></div>
+
+<section id="handoffs" hidden><h2>Your turn</h2><div id="handoff-list"></div></section>
+<section id="plan" hidden><h2>Who does what</h2>
+<p class="small mute">Automatic AIs score everyone from 0 to 10. Their vote for themselves does not count. Votes are combined with the track record from past jobs, and the highest score wins.</p>
+<div class="scroll"><table><thead id="plan-head"></thead><tbody id="plan-body"></tbody></table></div></section>
+<section id="result" hidden><h2>Final result</h2><div id="final" class="out"></div>
+<div class="row"><button id="copy">Copy</button><span id="saved" class="small mute"></span></div></section>
+<section id="parts" hidden><h2>Work by each AI</h2><div id="part-list"></div></section>
+<section id="talk" hidden><h2>What they told each other</h2><ul id="log"></ul></section>
+</main>
+<script>
+"use strict";
+const AI = {claude: {name: "Claude"}, gpt: {name: "ChatGPT"}, grok: {name: "Grok"}, muse: {name: "Muse"}};
+const ALL = Object.keys(AI);
+const CATEGORIES = ["research", "analysis", "writing", "creativity", "code", "numbers", "organization"];
+const TOKEN = "@@TOKEN@@";
+let team = [];          // every AI taking part
+let auto = [];          // the ones driven automatically
+let lead = "claude";    // plans the job and assembles the result
+
+const $ = id => document.getElementById(id);
+const api = (url, body, signal) => fetch(url, {method: "POST", signal, headers: {"X-Casting-Vote": TOKEN}, body: JSON.stringify(body || {})}).then(r => r.json());
+const store = {
+  get(key, fallback) { try { return JSON.parse(localStorage.getItem("casting-vote." + key)) ?? fallback } catch { return fallback } },
+  set(key, value) { try { localStorage.setItem("casting-vote." + key, JSON.stringify(value)) } catch {} },
+  remove(key) { try { localStorage.removeItem("casting-vote." + key) } catch {} },
+};
+
+/* ---------- settings ---------- */
+const modes = store.get("modes", {});
+$("limit").value = store.get("limit", 60);
+function saveSettings() { store.set("modes", modes); store.set("limit", +$("limit").value || 60) }
+$("limit").onchange = saveSettings;
+$("reset").onclick = () => { store.remove("record"); $("reset").textContent = "Track record reset" };
+
+api("/tools").then(found => {
+  for (const id of ALL) {
+    const box = el("div"), label = el("label", "", AI[id].name), select = el("select");
+    label.htmlFor = select.id = "mode-" + id;
+    for (const [value, text] of [["auto", found[id] ? "Automatic" : "Automatic (tool not found)"], ["manual", "Copy and paste"], ["off", "Not on the team"]]) {
+      const option = new Option(text, value);
+      if (value === "auto" && !found[id]) option.disabled = true;
+      select.add(option);
+    }
+    select.value = found[id] ? (modes[id] || "auto") : (modes[id] === "off" ? "off" : "manual");
+    select.onchange = () => { modes[id] = select.value; saveSettings() };
+    box.append(label, select);
+    $("modes").append(box);
+  }
+}).catch(() => { $("status").textContent = "The program in the terminal is closed. Start it again and reload this page." });
+
+/* ---------- interface helpers ---------- */
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+const who = id => el("span", "ai " + id, AI[id].name);
+function log(id, text, isError) {
+  const li = el("li", isError ? "err" : "");
+  li.append(who(id), " ", text);
+  $("log").append(li);
+  $("talk").hidden = false;
+}
+const escapeHtml = s => s.replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+// Minimal Markdown. Everything is escaped before any tag is added.
+function markdown(s) {
+  return s.split(/```/).map((block, i) => i % 2
+    ? "<pre>" + escapeHtml(block.replace(/^[\w-]*\n/, "")) + "</pre>"
+    : escapeHtml(block)
+      .replace(/^#{1,2} (.+)$/gm, "<h3>$1</h3>").replace(/^#{3,6} (.+)$/gm, "<h4>$1</h4>")
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/^\s*[-*] (.+)$/gm, "• $1")
+      .replace(/\n/g, "<br>").replace(/(<\/h[34]>)(<br>)+/g, "$1")).join("");
+}
+
+/* ---------- asking an AI ---------- */
+let controller = null, used = 0, limit = 60;
+class Stop extends Error {}   // ends the whole job, unlike an error from a single AI
+const isStop = e => e instanceof Stop;
+
+async function ask(id, system, prompt) {
+  if (controller.signal.aborted) throw new Stop("Stopped by you.");
+  if (!auto.includes(id)) return askByHand(id, system + "\n\n" + prompt);
+  if (used >= limit) throw new Stop("Reached the maximum of " + limit + " requests.");
+  used++;
+  showUsage();
+  let reply;
+  try {
+    reply = await api("/ask", {id, text: system + "\n\nReply directly with the requested text: do not create or change files.\n\n" + prompt}, controller.signal);
+  } catch {
+    throw new Stop(controller.signal.aborted ? "Stopped by you." : "The program in the terminal is not responding. Start it again and reload this page.");
+  }
+  if (reply.error || !reply.text) throw new Error(reply.error || "empty reply");
+  return reply.text;
+}
+
+function askByHand(id, text) {
+  return new Promise((resolve, reject) => {
+    const card = el("div", "handoff"), answer = el("textarea"), intro = el("p"), row = el("div", "row");
+    const close = () => {
+      card.remove();
+      $("handoffs").hidden = !$("handoff-list").children.length;
+      controller.signal.removeEventListener("abort", stop);
+    };
+    const stop = () => { close(); reject(new Stop("Stopped by you.")) };
+    intro.append("Copy the text, paste it into the ", who(id), " app and bring the reply back here.");
+    answer.setAttribute("aria-label", "Reply from " + AI[id].name);
+    answer.placeholder = "Paste the reply from " + AI[id].name + " here";
+    const copy = el("button", "go", "Copy the text for " + AI[id].name), send = el("button", "", "Hand in the reply"), skip = el("button", "", "Skip: pass to another AI");
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(text); copy.textContent = "Copied" }
+      catch { answer.value = text; answer.select(); copy.textContent = "Copy it from the box" }
+    };
+    send.onclick = () => {
+      const value = answer.value.trim();
+      if (!value || value === text.trim()) return answer.focus();
+      close();
+      resolve(value);
+    };
+    skip.onclick = () => { close(); reject(new Error("skipped by you")) };
+    row.append(copy, send, skip);
+    card.append(intro, answer, row);
+    $("handoff-list").append(card);
+    $("handoffs").hidden = false;
+    controller.signal.addEventListener("abort", stop);
+  });
+}
+
+function parseJson(s) {
+  const a = s.indexOf("{"), b = s.lastIndexOf("}");
+  if (a < 0 || b < a) throw new Error("unreadable format");
+  return JSON.parse(s.slice(a, b + 1));
+}
+async function askJson(id, system, prompt, validate) {
+  let last;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await ask(id, system, prompt + (attempt ? "\n\nYour previous reply was not valid. Reply ONLY with the requested JSON." : ""));
+    try { const json = parseJson(reply); validate(json); return json } catch (e) { last = e }
+  }
+  throw new Error("invalid reply (" + last.message + ")");
+}
+
+// Finished work must sit between two markers. This exposes partial replies and
+// announcements such as "I will check the sources now".
+const BEGIN = "<<<BEGIN>>>", END = "<<<END>>>";
+function extract(s) {
+  const b = s.lastIndexOf(END);
+  if (b < 0) return null;
+  const a = s.lastIndexOf(BEGIN, b);
+  return a < 0 ? null : s.slice(a + BEGIN.length, b).trim() || null;
+}
+async function deliver(id, system, prompt, mayAsk) {
+  if (!auto.includes(id)) return ask(id, system, prompt);
+  const rule = `\n\nFirst do all the research and checks you need, without announcing them. Then, in a single reply, write ${BEGIN}, the complete work and ${END}.`
+    + (mayAsk ? " If you ask the question instead, write only the JSON." : "");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await ask(id, system, prompt + rule + (attempt ? "\n\nYour previous reply did not contain the complete work between the two markers. Deliver all of it now." : ""));
+    const work = extract(reply);
+    if (work) return work;
+    if (mayAsk && reply.length < 3000 && reply.includes('"ask"')) return reply;
+    log(id, attempt ? "did not deliver complete work on the second try either." : "gave an incomplete reply: asking again.", true);
+  }
+  throw new Error("incomplete work");
+}
+
+/* ---------- votes and track record ---------- */
+const recordOf = (id, category) => store.get("record", {})[id + "." + category] || {sum: 0, n: 0};
+function addToRecord(id, category, score, weight) {
+  const record = store.get("record", {}), key = id + "." + category, r = record[key] || {sum: 0, n: 0};
+  r.sum += score * weight;
+  r.n += weight;
+  record[key] = r;
+  store.set("record", record);
+}
+const toScore = n => {
+  if (n === null || n === "" || !Number.isFinite(Number(n))) throw new Error("missing score");
+  return Math.max(0, Math.min(10, Number(n)));
+};
+// The average vote weighs as much as 3 reviews; the track record weighs up to 9.
+function scoresFor(part, votes) {
+  const scores = {};
+  for (const id of team) {
+    const received = Object.entries(votes).filter(([voter]) => voter !== id).map(([, v]) => v[part.id][id]);
+    const vote = received.length ? received.reduce((a, b) => a + b, 0) / received.length : 5;
+    const r = recordOf(id, part.category), weight = Math.min(r.n, 9);
+    scores[id] = (vote * 3 + (r.n ? r.sum / r.n : 0) * weight) / (3 + weight);
+  }
+  return scores;
+}
+
+/* ---------- the team at work ---------- */
+const intro = id => `You are ${AI[id].name}, part of a team with ${team.filter(x => x !== id).map(x => AI[x].name).join(", ")}. You work together on a job given by a person. Write in the language of the job. Do not invent facts, sources or numbers: if you do not know something, say so.`;
+const leadIntro = () => intro(lead) + " You are the coordinator.";
+
+async function makePlan(job) {
+  const prompt = `JOB:\n${job}\n\nSplit it into 2-6 parts, only as many as it really needs, each one doable by a single AI. Do not decide who does them: the team will vote. Reply only with JSON:\n{"parts":[{"id":"1","title":"short","instructions":"what to produce, in detail","category":"one of ${CATEGORIES.join(", ")}","depends_on":["ids of earlier parts whose result is needed"]}]}`;
+  const plan = await askJson(lead, leadIntro(), prompt, json => {
+    if (!Array.isArray(json.parts) || !json.parts.length || json.parts.length > 8) throw new Error("missing parts");
+    const seen = new Set();
+    for (const p of json.parts) {
+      p.id = String(p.id);
+      if (!p.title || !p.instructions || seen.has(p.id)) throw new Error("incomplete part");
+      if (!CATEGORIES.includes(p.category)) p.category = "organization";
+      p.depends_on = (p.depends_on || []).map(String).filter(x => seen.has(x)); // earlier parts only, so no cycles
+      seen.add(p.id);
+    }
+  });
+  return plan.parts;
+}
+
+async function vote(job, parts) {
+  const votes = {};
+  await Promise.all(auto.map(async id => {
+    try {
+      const prompt = `OVERALL JOB:\n${job}\n\nPARTS:\n${parts.map(p => `${p.id}. ${p.title} (${p.category}): ${p.instructions}`).join("\n")}\n\nFor each part, score every AI from 0 to 10 on how well suited it is to do it (${team.map(x => `${x} = ${AI[x].name}`).join(", ")}). Be honest and use the whole scale. Reply only with JSON:\n{"votes":{"<part id>":{${team.map(x => `"${x}":0`).join(",")}}},"reason":"one sentence on who you prefer and why"}`;
+      const json = await askJson(id, intro(id), prompt, j => { for (const p of parts) for (const x of team) j.votes[p.id][x] = toScore(j.votes[p.id][x]) });
+      votes[id] = json.votes;
+      log(id, "voted. " + (json.reason || ""));
+    } catch (e) {
+      if (isStop(e)) throw e;
+      log(id, "did not vote: " + e.message, true);
+    }
+  }));
+  return votes;
+}
+
+async function doPart(job, part, done) {
+  const inputs = part.depends_on.map(d => `RESULT FROM ${AI[done[d].by].name} (${done[d].title}):\n${done[d].text}`).join("\n\n");
+  const context = `OVERALL JOB:\n${job}\n\n${inputs}\n\nYOUR PART: ${part.title}\n${part.instructions}`;
+  for (const id of part.ranking) {
+    try {
+      setRow(part, id, "working");
+      const others = auto.filter(x => x !== id), mayAsk = auto.includes(id) && others.length > 0;
+      let work = await deliver(id, intro(id), context + "\n\nDo only your part." + (mayAsk
+        ? ` If you really need another AI's input, you may ask ONE question by replying only with JSON {"ask":"${others.join("|")}","question":"..."}. Otherwise deliver the work directly.`
+        : " Deliver the work directly."), mayAsk);
+      let question = null;
+      if (mayAsk && work.length < 3000 && work.includes('"ask"')) try { question = parseJson(work) } catch {}
+      if (question?.question) {
+        let answer = "No answer available.";
+        if (others.includes(question.ask)) {
+          log(id, `asks ${AI[question.ask].name}: ${question.question}`);
+          try {
+            answer = await ask(question.ask, intro(question.ask), `OVERALL JOB:\n${job}\n\n${AI[id].name} asks you: ${question.question}\nAnswer concisely.`);
+            log(question.ask, `answers ${AI[id].name}: ${answer}`);
+          } catch (e) {
+            if (isStop(e)) throw e;
+            log(question.ask, "did not answer: " + e.message, true);
+          }
+        }
+        work = await deliver(id, intro(id), context + `\n\nYou asked: ${question.question}\nAnswer: ${answer}\n\nNow deliver the complete work, with no more questions.`);
+      }
+      log(id, `delivered "${part.title}".`);
+      return await review(part, id, work, context);
+    } catch (e) {
+      if (isStop(e)) throw e;
+      log(id, `could not do "${part.title}": ${e.message}. It goes to the next in the ranking.`, true);
+    }
+  }
+  throw new Error(`no AI managed to do "${part.title}"`);
+}
+
+async function review(part, id, text, context) {
+  const reviewer = part.ranking.find(x => x !== id && auto.includes(x));
+  const result = {by: id, title: part.title, text, notes: ""};
+  if (!reviewer) { setRow(part, id, "done, not reviewed"); return result }
+  setRow(part, id, "under review by " + AI[reviewer].name);
+  let verdict = null;
+  try {
+    verdict = await askJson(reviewer, intro(reviewer), `${context}\n\nWORK BY ${AI[id].name}:\n${text}\n\nReview it strictly: mistakes, gaps, unsupported claims. Reply only with JSON {"score":0-10,"corrections":"what to change, empty if it is fine"}`, j => { j.score = toScore(j.score) });
+    log(reviewer, `gives ${verdict.score}/10 to ${AI[id].name} for "${part.title}". ${verdict.corrections || ""}`);
+    addToRecord(id, part.category, verdict.score, 1);
+  } catch (e) {
+    if (isStop(e)) throw e;
+    log(reviewer, "could not review: " + e.message, true);
+  }
+  if (verdict?.corrections) {
+    result.notes = verdict.corrections; // goes to the coordinator unless it gets applied here
+    if (verdict.score < 8) {
+      const fixer = auto.includes(id) ? id : reviewer;
+      setRow(part, fixer, "correcting");
+      try {
+        const fixed = await deliver(fixer, intro(fixer), `${context}\n\nFIRST VERSION BY ${AI[id].name}:\n${text}\n\nCORRECTIONS FROM ${AI[reviewer].name}:\n${verdict.corrections}\n\nApply the ones that are right, ignore the ones that are wrong, and deliver only the complete updated version.`);
+        if (fixed.length < text.length / 2) log(fixer, `delivered a much shorter correction for "${part.title}": keeping the first version.`, true);
+        else { result.text = fixed; result.notes = ""; log(fixer, `corrected "${part.title}".`) }
+      } catch (e) {
+        if (isStop(e)) throw e;
+        log(fixer, "could not correct it, keeping the first version: " + e.message, true);
+      }
+    }
+  }
+  setRow(part, id, "done" + (verdict ? `, ${verdict.score}/10 from ${AI[reviewer].name}` : ", not reviewed"));
+  return result;
+}
+
+async function assemble(job, parts, done) {
+  const work = parts.map(p => {
+    const d = done[p.id];
+    return `PART "${p.title}" (by ${AI[d.by].name}):\n${d.text}` + (d.notes ? "\n\nREVIEWER'S NOTES NOT APPLIED YET (judge them yourself):\n" + d.notes : "");
+  }).join("\n\n");
+  try {
+    return await deliver(lead, leadIntro(), `JOB:\n${job}\n\n${work}\n\nCombine the parts into one finished, consistent piece of work without repetition. Resolve contradictions, and at the end list only what the person needs to verify. Do not leave any part out: if one looks missing or incomplete, say so instead of quietly redoing it. Deliver only the work.`);
+  } catch (e) {
+    if (isStop(e)) throw e;
+    log(lead, "could not combine the parts: they follow one another in the result.", true);
+    return parts.map(p => `# ${p.title}\n\n${done[p.id].text}`).join("\n\n");
+  }
+}
+
+/* ---------- table and results ---------- */
+function showPlan(parts) {
+  const head = el("tr");
+  head.append(el("th", "", "Part"), ...team.map(id => el("th", "n", AI[id].name)), el("th", "", "Status"));
+  $("plan-head").replaceChildren(head);
+  $("plan-body").replaceChildren(...parts.map(p => {
+    p.row = el("tr");
+    p.status = el("td", "", "waiting");
+    p.row.append(el("td", "", p.title), ...team.map(id => { const td = el("td", "n", p.scores[id].toFixed(1)); td.dataset.ai = id; return td }), p.status);
+    return p.row;
+  }));
+  $("plan").hidden = false;
+}
+function setRow(part, id, text) {
+  part.row.querySelectorAll("[data-ai]").forEach(td => td.classList.toggle("win", td.dataset.ai === id));
+  part.status.replaceChildren(who(id), ": " + text);
+}
+function showPart(part, d) {
+  const box = el("details"), summary = el("summary"), out = el("div", "out"), row = el("div", "row");
+  summary.append(who(d.by), " · " + d.title);
+  out.innerHTML = markdown(d.text);
+  row.append(el("span", "small mute", "Your rating counts more than the AIs':"));
+  for (const [text, score] of [["Good", 10], ["Poor", 2]]) {
+    const button = el("button", "", text);
+    button.onclick = () => { addToRecord(d.by, part.category, score, 3); row.replaceChildren(el("span", "small mute", "Added to the track record.")) };
+    row.append(button);
+  }
+  box.append(summary, out, row);
+  $("part-list").append(box);
+  $("parts").hidden = false;
+}
+let phase = "", final = "";
+function showUsage() { $("status").className = "mute"; $("status").textContent = `${phase} Requests used: ${used}` }
+function setPhase(text) { phase = text; showUsage() }
+
+/* ---------- a whole job ---------- */
+async function start() {
+  const job = $("job").value.trim();
+  team = ALL.filter(id => $("mode-" + id) && $("mode-" + id).value !== "off");
+  auto = team.filter(id => $("mode-" + id).value === "auto");
+  lead = auto.includes("claude") ? "claude" : auto[0];
+  if (!lead || team.length < 2) { $("settings").open = true; $("status").textContent = "The team needs at least two AIs, one of them automatic."; return }
+  if (!job) { $("job").focus(); $("status").textContent = "Describe the job first."; return }
+  saveSettings();
+  controller = new AbortController();
+  used = 0;
+  limit = +$("limit").value || 60;
+  final = "";
+  $("saved").textContent = "";
+  for (const id of ["handoffs", "plan", "result", "parts", "talk"]) $(id).hidden = true;
+  for (const id of ["log", "part-list", "plan-body", "handoff-list"]) $(id).replaceChildren();
+  $("start").disabled = true;
+  $("stop").hidden = false;
+  try {
+    setPhase(AI[lead].name + " is splitting the job.");
+    const parts = await makePlan(job);
+    log(lead, `split the job into ${parts.length} parts.`);
+
+    setPhase("The team is voting on who does what.");
+    const votes = await vote(job, parts), load = Object.fromEntries(team.map(id => [id, 0]));
+    for (const p of parts) {
+      p.scores = scoresFor(p, votes);
+      p.ranking = [...team].sort((a, b) => p.scores[b] - p.scores[a] || load[a] - load[b]);
+      load[p.ranking[0]]++;
+    }
+    showPlan(parts);
+
+    setPhase("The team is working.");
+    const done = {}, running = {};
+    for (const p of parts) running[p.id] = (async () => {
+      await Promise.all(p.depends_on.map(d => running[d]));
+      done[p.id] = await doPart(job, p, done);
+      showPart(p, done[p.id]);
+    })();
+    const failed = (await Promise.allSettled(Object.values(running))).find(x => x.status === "rejected");
+    if (failed) throw failed.reason;
+
+    setPhase(AI[lead].name + " is putting the result together.");
+    final = await assemble(job, parts, done);
+    $("final").innerHTML = markdown(final);
+    $("result").hidden = false;
+    setPhase("Done.");
+    const notSaved = "Not saved: use Copy.";
+    api("/save", {text: final}).then(r => { $("saved").textContent = r.file ? "Saved to " + r.file : notSaved }).catch(() => { $("saved").textContent = notSaved });
+  } catch (e) {
+    setPhase((e.message[0].toUpperCase() + e.message.slice(1)).replace(/\.?$/, "."));
+    $("status").className = "err";
+  } finally {
+    controller.abort();
+    $("start").disabled = false;
+    $("stop").hidden = true;
+  }
+}
+$("start").onclick = start;
+$("stop").onclick = () => controller.abort();
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(final); $("copy").textContent = "Copied" } catch { $("copy").textContent = "Copy failed" }
+  setTimeout(() => { $("copy").textContent = "Copy" }, 2000);
+};
+</script></body></html>
